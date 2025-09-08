@@ -19,7 +19,10 @@ type statusCodeFilter struct {
 	statusCodes []ptrace.StatusCode
 }
 
-var _ PolicyEvaluator = (*statusCodeFilter)(nil)
+var (
+	_ PolicyEvaluator          = (*statusCodeFilter)(nil)
+	_ OptimizedPolicyEvaluator = (*statusCodeFilter)(nil)
+)
 
 // NewStatusCodeFilter creates a policy evaluator that samples all traces with
 // a given status code.
@@ -65,4 +68,24 @@ func (r *statusCodeFilter) Evaluate(_ context.Context, _ pcommon.TraceID, trace 
 		}
 		return false
 	}), nil
+}
+
+// EvaluateFromMetrics performs optimized status code evaluation using pre-extracted status data.
+// This eliminates the need to iterate through spans to check status codes.
+func (r *statusCodeFilter) EvaluateFromMetrics(_ context.Context, _ pcommon.TraceID, metrics *TraceMetrics, _ *TraceData) (Decision, error) {
+	r.logger.Debug("Evaluating spans in status code filter using pre-extracted metrics")
+
+	// Check if any of the target status codes exist in the pre-extracted metrics
+	for _, targetStatus := range r.statusCodes {
+		if count, exists := metrics.StatusCodes[targetStatus]; exists && count > 0 {
+			return Sampled, nil
+		}
+	}
+
+	return NotSampled, nil
+}
+
+// RequiresFullSpanAccess returns false since status code evaluation can work with pre-extracted metrics.
+func (*statusCodeFilter) RequiresFullSpanAccess() bool {
+	return false
 }

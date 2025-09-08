@@ -109,7 +109,7 @@ type DropCfg struct {
 	SubPolicyCfg []AndSubPolicyCfg `mapstructure:"drop_sub_policy"`
 }
 
-// SkipCfg holds the common configuration to all policies under drop policy.
+// SkipCfg holds the common configuration to all policies under skip policy.
 type SkipCfg struct {
 	SubPolicyCfg []AndSubPolicyCfg `mapstructure:"skip_sub_policy"`
 }

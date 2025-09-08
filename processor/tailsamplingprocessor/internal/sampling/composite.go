@@ -41,7 +41,10 @@ type Composite struct {
 	recordSubPolicy bool
 }
 
-var _ PolicyEvaluator = (*Composite)(nil)
+var (
+	_ PolicyEvaluator          = (*Composite)(nil)
+	_ OptimizedPolicyEvaluator = (*Composite)(nil)
+)
 
 // SubPolicyEvalParams defines the evaluator and max rate for a sub-policy
 type SubPolicyEvalParams struct {
@@ -131,4 +134,17 @@ func (c *Composite) Evaluate(ctx context.Context, traceID pcommon.TraceID, trace
 	}
 
 	return NotSampled, nil
+}
+
+// EvaluateFromMetrics falls back to the standard Evaluate method since composite policies
+// need to evaluate sub-policies which may require full span access.
+func (c *Composite) EvaluateFromMetrics(ctx context.Context, traceID pcommon.TraceID, _ *TraceMetrics, trace *TraceData) (Decision, error) {
+	// Composite policies need to evaluate sub-policies, which may require full span access
+	// Fall back to the standard evaluation method
+	return c.Evaluate(ctx, traceID, trace)
+}
+
+// RequiresFullSpanAccess returns true since composite policies may contain sub-policies that need full span access.
+func (*Composite) RequiresFullSpanAccess() bool {
+	return true
 }

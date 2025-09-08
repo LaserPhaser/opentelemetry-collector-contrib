@@ -477,12 +477,41 @@ func (tsp *tailSamplingSpanProcessor) makeDecision(id pcommon.TraceID, trace *sa
 	}
 
 	ctx := context.Background()
-	startTime := time.Now()
 
-	// Check all policies before making a final decision.
-	for i, p := range tsp.policies {
-		decision, err := p.evaluator.Evaluate(ctx, id, trace)
-		latency := time.Since(startTime)
+	// Step 1: Extract trace metrics once for all optimizable policies
+	var traceMetrics *sampling.TraceMetrics
+	var fastPolicies []*policy
+	var slowPolicies []*policy
+
+	// Categorize policies based on whether they can use optimized evaluation
+	for _, p := range tsp.policies {
+		if optimizedEvaluator, ok := p.evaluator.(sampling.OptimizedPolicyEvaluator); ok && !optimizedEvaluator.RequiresFullSpanAccess() {
+			fastPolicies = append(fastPolicies, p)
+		} else {
+			slowPolicies = append(slowPolicies, p)
+		}
+	}
+
+	// Extract metrics only if we have fast policies that can benefit from it
+	if len(fastPolicies) > 0 {
+		traceMetrics = sampling.ExtractTraceMetrics(trace)
+	}
+
+	// Step 2: Evaluate fast policies using pre-extracted metrics
+	for _, p := range fastPolicies {
+		policyStartTime := time.Now()
+
+		var decision sampling.Decision
+		var err error
+
+		if optimizedEvaluator, ok := p.evaluator.(sampling.OptimizedPolicyEvaluator); ok {
+			decision, err = optimizedEvaluator.EvaluateFromMetrics(ctx, id, traceMetrics, trace)
+		} else {
+			// Fallback to standard evaluation (should not happen for fast policies)
+			decision, err = p.evaluator.Evaluate(ctx, id, trace)
+		}
+
+		latency := time.Since(policyStartTime)
 		tsp.telemetry.ProcessorTailSamplingSamplingDecisionLatency.Record(ctx, int64(latency/time.Microsecond), p.attribute)
 
 		if err != nil {
@@ -494,7 +523,17 @@ func (tsp *tailSamplingSpanProcessor) makeDecision(id pcommon.TraceID, trace *sa
 			continue
 		}
 
-		metrics.addDecision(i, decision, trace.SpanCount.Load())
+		// Find the original policy index for metrics
+		policyIndex := -1
+		for idx, origPolicy := range tsp.policies {
+			if origPolicy == p {
+				policyIndex = idx
+				break
+			}
+		}
+		if policyIndex >= 0 {
+			metrics.addDecision(policyIndex, decision, trace.SpanCount.Load())
+		}
 
 		// We associate the first policy with the sampling decision to understand what policy sampled a span
 		if samplingDecisions[decision] == nil {
@@ -503,7 +542,7 @@ func (tsp *tailSamplingSpanProcessor) makeDecision(id pcommon.TraceID, trace *sa
 
 		// Break early if dropped. This can drastically reduce tick/decision latency.
 		if decision == sampling.Dropped {
-			break
+			goto finalizeDecision
 		}
 		// Skip taking decision if span is skipped.
 		if decision == sampling.Skipped {
@@ -511,9 +550,60 @@ func (tsp *tailSamplingSpanProcessor) makeDecision(id pcommon.TraceID, trace *sa
 		}
 		// If sampleOnFirstMatch is enabled, make decision as soon as a policy matches
 		if tsp.sampleOnFirstMatch && decision == sampling.Sampled {
-			break
+			goto finalizeDecision
 		}
 	}
+
+	// Step 3: Evaluate slow policies only if needed (and not already decided)
+	if !shouldSkipSlowPolicies(samplingDecisions, tsp.sampleOnFirstMatch) {
+		for _, p := range slowPolicies {
+			policyStartTime := time.Now()
+			decision, err := p.evaluator.Evaluate(ctx, id, trace)
+			latency := time.Since(policyStartTime)
+			tsp.telemetry.ProcessorTailSamplingSamplingDecisionLatency.Record(ctx, int64(latency/time.Microsecond), p.attribute)
+
+			if err != nil {
+				if samplingDecisions[sampling.Error] == nil {
+					samplingDecisions[sampling.Error] = p
+				}
+				metrics.evaluateErrorCount++
+				tsp.logger.Debug("Sampling policy error", zap.Error(err))
+				continue
+			}
+
+			// Find the original policy index for metrics
+			policyIndex := -1
+			for idx, origPolicy := range tsp.policies {
+				if origPolicy == p {
+					policyIndex = idx
+					break
+				}
+			}
+			if policyIndex >= 0 {
+				metrics.addDecision(policyIndex, decision, trace.SpanCount.Load())
+			}
+
+			// We associate the first policy with the sampling decision to understand what policy sampled a span
+			if samplingDecisions[decision] == nil {
+				samplingDecisions[decision] = p
+			}
+
+			// Break early if dropped. This can drastically reduce tick/decision latency.
+			if decision == sampling.Dropped {
+				break
+			}
+			// Skip taking decision if span is skipped.
+			if decision == sampling.Skipped {
+				continue
+			}
+			// If sampleOnFirstMatch is enabled, make decision as soon as a policy matches
+			if tsp.sampleOnFirstMatch && decision == sampling.Sampled {
+				break
+			}
+		}
+	}
+
+finalizeDecision:
 
 	var sampledPolicy *policy
 
@@ -551,6 +641,22 @@ func (tsp *tailSamplingSpanProcessor) makeDecision(id pcommon.TraceID, trace *sa
 	}
 
 	return finalDecision
+}
+
+// shouldSkipSlowPolicies determines if we can skip evaluating slow policies based on current decisions
+func shouldSkipSlowPolicies(samplingDecisions map[sampling.Decision]*policy, sampleOnFirstMatch bool) bool {
+	// If we already have a Dropped decision, we can skip slow policies
+	if samplingDecisions[sampling.Dropped] != nil {
+		return true
+	}
+
+	// If sampleOnFirstMatch is enabled and we already have a Sampled decision, we can skip slow policies
+	if sampleOnFirstMatch && samplingDecisions[sampling.Sampled] != nil {
+		return true
+	}
+
+	// Otherwise, we need to evaluate slow policies
+	return false
 }
 
 // ConsumeTraces is required by the processor.Traces interface.

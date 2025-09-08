@@ -15,7 +15,10 @@ type alwaysSample struct {
 	logger *zap.Logger
 }
 
-var _ PolicyEvaluator = (*alwaysSample)(nil)
+var (
+	_ PolicyEvaluator          = (*alwaysSample)(nil)
+	_ OptimizedPolicyEvaluator = (*alwaysSample)(nil)
+)
 
 // NewAlwaysSample creates a policy evaluator the samples all traces.
 func NewAlwaysSample(settings component.TelemetrySettings) PolicyEvaluator {
@@ -28,4 +31,15 @@ func NewAlwaysSample(settings component.TelemetrySettings) PolicyEvaluator {
 func (as *alwaysSample) Evaluate(context.Context, pcommon.TraceID, *TraceData) (Decision, error) {
 	as.logger.Debug("Evaluating spans in always-sample filter")
 	return Sampled, nil
+}
+
+// EvaluateFromMetrics performs optimized evaluation - always samples without needing any data.
+func (as *alwaysSample) EvaluateFromMetrics(context.Context, pcommon.TraceID, *TraceMetrics, *TraceData) (Decision, error) {
+	as.logger.Debug("Evaluating spans in always-sample filter using pre-extracted metrics")
+	return Sampled, nil
+}
+
+// RequiresFullSpanAccess returns false since always-sample doesn't need any trace data.
+func (*alwaysSample) RequiresFullSpanAccess() bool {
+	return false
 }

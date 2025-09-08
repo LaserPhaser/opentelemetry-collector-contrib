@@ -19,7 +19,10 @@ type rateLimiting struct {
 	logger               *zap.Logger
 }
 
-var _ PolicyEvaluator = (*rateLimiting)(nil)
+var (
+	_ PolicyEvaluator          = (*rateLimiting)(nil)
+	_ OptimizedPolicyEvaluator = (*rateLimiting)(nil)
+)
 
 // NewRateLimiting creates a policy evaluator the samples all traces.
 func NewRateLimiting(settings component.TelemetrySettings, spansPerSecond int64) PolicyEvaluator {
@@ -45,4 +48,29 @@ func (r *rateLimiting) Evaluate(_ context.Context, _ pcommon.TraceID, trace *Tra
 	}
 
 	return NotSampled, nil
+}
+
+// EvaluateFromMetrics performs optimized rate limiting evaluation using pre-extracted span count.
+// This eliminates the need to access trace data since span count is already available in metrics.
+func (r *rateLimiting) EvaluateFromMetrics(_ context.Context, _ pcommon.TraceID, metrics *TraceMetrics, _ *TraceData) (Decision, error) {
+	r.logger.Debug("Evaluating spans in rate-limiting filter using pre-extracted metrics")
+
+	currSecond := time.Now().Unix()
+	if r.currentSecond != currSecond {
+		r.currentSecond = currSecond
+		r.spansInCurrentSecond = 0
+	}
+
+	spansInSecondIfSampled := r.spansInCurrentSecond + metrics.SpanCount
+	if spansInSecondIfSampled < r.spansPerSecond {
+		r.spansInCurrentSecond = spansInSecondIfSampled
+		return Sampled, nil
+	}
+
+	return NotSampled, nil
+}
+
+// RequiresFullSpanAccess returns false since rate limiting only needs the span count.
+func (*rateLimiting) RequiresFullSpanAccess() bool {
+	return false
 }

@@ -67,3 +67,18 @@ type PolicyEvaluator interface {
 	// Evaluate looks at the trace data and returns a corresponding SamplingDecision.
 	Evaluate(ctx context.Context, traceID pcommon.TraceID, trace *TraceData) (Decision, error)
 }
+
+// OptimizedPolicyEvaluator extends PolicyEvaluator with optimized evaluation methods
+// that can work with pre-extracted trace metrics to avoid repeated span iteration.
+type OptimizedPolicyEvaluator interface {
+	PolicyEvaluator
+
+	// EvaluateFromMetrics performs policy evaluation using pre-extracted trace metrics.
+	// This eliminates the need to iterate through spans for most policies.
+	// If the policy cannot make a decision from metrics alone, it should fall back to Evaluate().
+	EvaluateFromMetrics(ctx context.Context, traceID pcommon.TraceID, metrics *TraceMetrics, trace *TraceData) (Decision, error)
+
+	// RequiresFullSpanAccess returns true if this policy needs access to raw span data
+	// and cannot be optimized using pre-extracted metrics.
+	RequiresFullSpanAccess() bool
+}

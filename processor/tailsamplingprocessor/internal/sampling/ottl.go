@@ -24,7 +24,10 @@ type ottlConditionFilter struct {
 	logger              *zap.Logger
 }
 
-var _ PolicyEvaluator = (*ottlConditionFilter)(nil)
+var (
+	_ PolicyEvaluator          = (*ottlConditionFilter)(nil)
+	_ OptimizedPolicyEvaluator = (*ottlConditionFilter)(nil)
+)
 
 // NewOTTLConditionFilter looks at the trace data and returns a corresponding SamplingDecision.
 func NewOTTLConditionFilter(settings component.TelemetrySettings, spanConditions, spanEventConditions []string, errMode ottl.ErrorMode) (PolicyEvaluator, error) {
@@ -113,4 +116,17 @@ func (ocf *ottlConditionFilter) Evaluate(ctx context.Context, traceID pcommon.Tr
 		}
 	}
 	return NotSampled, nil
+}
+
+// EvaluateFromMetrics falls back to the standard Evaluate method since OTTL expressions
+// require access to the full span context and cannot be optimized with pre-extracted metrics.
+func (ocf *ottlConditionFilter) EvaluateFromMetrics(ctx context.Context, traceID pcommon.TraceID, _ *TraceMetrics, trace *TraceData) (Decision, error) {
+	// OTTL expressions are too complex and context-dependent to be optimized
+	// Fall back to the standard evaluation method
+	return ocf.Evaluate(ctx, traceID, trace)
+}
+
+// RequiresFullSpanAccess returns true since OTTL expressions need access to the full span context.
+func (*ottlConditionFilter) RequiresFullSpanAccess() bool {
+	return true
 }

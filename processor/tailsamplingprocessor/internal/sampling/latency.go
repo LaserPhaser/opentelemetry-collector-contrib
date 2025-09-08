@@ -18,7 +18,10 @@ type latency struct {
 	upperThresholdMs int64
 }
 
-var _ PolicyEvaluator = (*latency)(nil)
+var (
+	_ PolicyEvaluator          = (*latency)(nil)
+	_ OptimizedPolicyEvaluator = (*latency)(nil)
+)
 
 // NewLatency creates a policy evaluator sampling traces with a duration greater than a configured threshold
 func NewLatency(settings component.TelemetrySettings, thresholdMs, upperThresholdMs int64) PolicyEvaluator {
@@ -54,4 +57,30 @@ func (l *latency) Evaluate(_ context.Context, _ pcommon.TraceID, traceData *Trac
 		}
 		return (l.thresholdMs < duration.Milliseconds() && duration.Milliseconds() <= l.upperThresholdMs)
 	}), nil
+}
+
+// EvaluateFromMetrics performs optimized latency evaluation using pre-extracted timing data.
+// This eliminates the need to iterate through spans to find min/max timestamps.
+func (l *latency) EvaluateFromMetrics(_ context.Context, _ pcommon.TraceID, metrics *TraceMetrics, _ *TraceData) (Decision, error) {
+	l.logger.Debug("Evaluating spans in latency filter using pre-extracted metrics")
+
+	// Use pre-calculated duration from metrics
+	duration := metrics.TotalDuration
+
+	if l.upperThresholdMs == 0 {
+		if duration.Milliseconds() >= l.thresholdMs {
+			return Sampled, nil
+		}
+	} else {
+		if l.thresholdMs < duration.Milliseconds() && duration.Milliseconds() <= l.upperThresholdMs {
+			return Sampled, nil
+		}
+	}
+
+	return NotSampled, nil
+}
+
+// RequiresFullSpanAccess returns false since latency evaluation can work with pre-extracted metrics.
+func (*latency) RequiresFullSpanAccess() bool {
+	return false
 }

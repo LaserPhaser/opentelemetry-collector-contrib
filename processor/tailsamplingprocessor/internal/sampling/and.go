@@ -16,6 +16,11 @@ type And struct {
 	logger      *zap.Logger
 }
 
+var (
+	_ PolicyEvaluator          = (*And)(nil)
+	_ OptimizedPolicyEvaluator = (*And)(nil)
+)
+
 func NewAnd(
 	logger *zap.Logger,
 	subpolicies []PolicyEvaluator,
@@ -40,4 +45,17 @@ func (c *And) Evaluate(ctx context.Context, traceID pcommon.TraceID, trace *Trac
 		}
 	}
 	return Sampled, nil
+}
+
+// EvaluateFromMetrics falls back to the standard Evaluate method since AND policies
+// need to evaluate sub-policies which may require full span access.
+func (c *And) EvaluateFromMetrics(ctx context.Context, traceID pcommon.TraceID, _ *TraceMetrics, trace *TraceData) (Decision, error) {
+	// AND policies need to evaluate sub-policies, which may require full span access
+	// Fall back to the standard evaluation method
+	return c.Evaluate(ctx, traceID, trace)
+}
+
+// RequiresFullSpanAccess returns true since AND policies may contain sub-policies that need full span access.
+func (*And) RequiresFullSpanAccess() bool {
+	return true
 }

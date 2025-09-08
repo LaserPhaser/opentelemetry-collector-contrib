@@ -19,7 +19,10 @@ type booleanAttributeFilter struct {
 	invertMatch bool
 }
 
-var _ PolicyEvaluator = (*booleanAttributeFilter)(nil)
+var (
+	_ PolicyEvaluator          = (*booleanAttributeFilter)(nil)
+	_ OptimizedPolicyEvaluator = (*booleanAttributeFilter)(nil)
+)
 
 // NewBooleanAttributeFilter creates a policy evaluator that samples all traces with
 // the given attribute that match the supplied boolean value.
@@ -73,4 +76,54 @@ func (baf *booleanAttributeFilter) Evaluate(_ context.Context, _ pcommon.TraceID
 			}
 			return false
 		}), nil
+}
+
+// EvaluateFromMetrics performs optimized boolean attribute evaluation using pre-extracted attribute data.
+// This eliminates the need to iterate through spans to check boolean attributes.
+func (baf *booleanAttributeFilter) EvaluateFromMetrics(_ context.Context, _ pcommon.TraceID, metrics *TraceMetrics, _ *TraceData) (Decision, error) {
+	baf.logger.Debug("Evaluating spans in boolean-tag filter using pre-extracted metrics")
+
+	// Check resource attributes first
+	if values, exists := metrics.BooleanResourceAttributes[baf.key]; exists {
+		for _, value := range values {
+			matches := value == baf.value
+			if baf.invertMatch {
+				if matches {
+					return NotSampled, nil // Invert: if we find a match, we don't sample
+				}
+			} else {
+				if matches {
+					return Sampled, nil // Normal: if we find a match, we sample
+				}
+			}
+		}
+	}
+
+	// Check span attributes
+	if values, exists := metrics.BooleanSpanAttributes[baf.key]; exists {
+		for _, value := range values {
+			matches := value == baf.value
+			if baf.invertMatch {
+				if matches {
+					return NotSampled, nil // Invert: if we find a match, we don't sample
+				}
+			} else {
+				if matches {
+					return Sampled, nil // Normal: if we find a match, we sample
+				}
+			}
+		}
+	}
+
+	// For invert match, if we didn't find any matches, we sample
+	if baf.invertMatch {
+		return Sampled, nil
+	}
+
+	return NotSampled, nil
+}
+
+// RequiresFullSpanAccess returns false since boolean attribute evaluation can work with pre-extracted metrics.
+func (*booleanAttributeFilter) RequiresFullSpanAccess() bool {
+	return false
 }

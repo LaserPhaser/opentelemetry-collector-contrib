@@ -17,7 +17,10 @@ type spanCount struct {
 	maxSpans int32
 }
 
-var _ PolicyEvaluator = (*spanCount)(nil)
+var (
+	_ PolicyEvaluator          = (*spanCount)(nil)
+	_ OptimizedPolicyEvaluator = (*spanCount)(nil)
+)
 
 // NewSpanCount creates a policy evaluator sampling traces with more than one span per trace
 func NewSpanCount(settings component.TelemetrySettings, minSpans, maxSpans int32) PolicyEvaluator {
@@ -41,4 +44,25 @@ func (c *spanCount) Evaluate(_ context.Context, _ pcommon.TraceID, traceData *Tr
 	default:
 		return NotSampled, nil
 	}
+}
+
+// EvaluateFromMetrics performs optimized span count evaluation using pre-extracted count data.
+// This eliminates the need to access trace data since count is already available in metrics.
+func (c *spanCount) EvaluateFromMetrics(_ context.Context, _ pcommon.TraceID, metrics *TraceMetrics, _ *TraceData) (Decision, error) {
+	c.logger.Debug("Evaluating spans counts in filter using pre-extracted metrics")
+
+	spanCount := int(metrics.SpanCount)
+	switch {
+	case c.maxSpans == 0 && spanCount >= int(c.minSpans):
+		return Sampled, nil
+	case spanCount >= int(c.minSpans) && spanCount <= int(c.maxSpans):
+		return Sampled, nil
+	default:
+		return NotSampled, nil
+	}
+}
+
+// RequiresFullSpanAccess returns false since span count evaluation can work with pre-extracted metrics.
+func (*spanCount) RequiresFullSpanAccess() bool {
+	return false
 }

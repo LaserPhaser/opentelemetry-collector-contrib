@@ -24,7 +24,10 @@ type probabilisticSampler struct {
 	hashSalt  string
 }
 
-var _ PolicyEvaluator = (*probabilisticSampler)(nil)
+var (
+	_ PolicyEvaluator          = (*probabilisticSampler)(nil)
+	_ OptimizedPolicyEvaluator = (*probabilisticSampler)(nil)
+)
 
 // NewProbabilisticSampler creates a policy evaluator that samples a percentage of
 // traces.
@@ -50,6 +53,24 @@ func (s *probabilisticSampler) Evaluate(_ context.Context, traceID pcommon.Trace
 	}
 
 	return NotSampled, nil
+}
+
+// EvaluateFromMetrics performs probabilistic evaluation using only the trace ID.
+// This policy doesn't need any trace data, so optimization provides no additional benefit,
+// but we implement it for interface compatibility.
+func (s *probabilisticSampler) EvaluateFromMetrics(_ context.Context, traceID pcommon.TraceID, _ *TraceMetrics, _ *TraceData) (Decision, error) {
+	s.logger.Debug("Evaluating spans in probabilistic filter using pre-extracted metrics")
+
+	if hashTraceID(s.hashSalt, traceID[:]) <= s.threshold {
+		return Sampled, nil
+	}
+
+	return NotSampled, nil
+}
+
+// RequiresFullSpanAccess returns false since probabilistic evaluation only needs the trace ID.
+func (*probabilisticSampler) RequiresFullSpanAccess() bool {
+	return false
 }
 
 // calculateThreshold converts a ratio into a value between 0 and MaxUint64

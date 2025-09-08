@@ -30,7 +30,10 @@ type regexStrSetting struct {
 	filterList   []*regexp.Regexp
 }
 
-var _ PolicyEvaluator = (*stringAttributeFilter)(nil)
+var (
+	_ PolicyEvaluator          = (*stringAttributeFilter)(nil)
+	_ OptimizedPolicyEvaluator = (*stringAttributeFilter)(nil)
+)
 
 // NewStringAttributeFilter creates a policy evaluator that samples all traces with
 // the given attribute in the given numeric range.
@@ -145,6 +148,59 @@ func (saf *stringAttributeFilter) Evaluate(_ context.Context, _ pcommon.TraceID,
 			return false
 		},
 	), nil
+}
+
+// EvaluateFromMetrics performs optimized string attribute evaluation using pre-extracted attribute data.
+// This eliminates the need to iterate through spans to check attributes.
+func (saf *stringAttributeFilter) EvaluateFromMetrics(_ context.Context, _ pcommon.TraceID, metrics *TraceMetrics, _ *TraceData) (Decision, error) {
+	saf.logger.Debug("Evaluating spans in string-tag filter using pre-extracted metrics")
+
+	// Check resource attributes first
+	if values, exists := metrics.ResourceAttributes[saf.key]; exists {
+		for _, value := range values {
+			matched := saf.matcher(value)
+			if saf.invertMatch {
+				if matched {
+					return NotSampled, nil // Invert: if we find a match, we don't sample
+				}
+			} else {
+				if matched {
+					return Sampled, nil // Normal: if we find a match, we sample
+				}
+			}
+		}
+	}
+
+	// Check span attributes
+	if values, exists := metrics.SpanAttributes[saf.key]; exists {
+		for _, value := range values {
+			if value == "" {
+				continue // Skip empty values
+			}
+			matched := saf.matcher(value)
+			if saf.invertMatch {
+				if matched {
+					return NotSampled, nil // Invert: if we find a match, we don't sample
+				}
+			} else {
+				if matched {
+					return Sampled, nil // Normal: if we find a match, we sample
+				}
+			}
+		}
+	}
+
+	// For invert match, if we didn't find any matches, we sample
+	if saf.invertMatch {
+		return Sampled, nil
+	}
+
+	return NotSampled, nil
+}
+
+// RequiresFullSpanAccess returns false since string attribute evaluation can work with pre-extracted metrics.
+func (*stringAttributeFilter) RequiresFullSpanAccess() bool {
+	return false
 }
 
 // addFilters compiles all the given filters and stores them as regexes.
